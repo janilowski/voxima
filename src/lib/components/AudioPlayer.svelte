@@ -68,7 +68,7 @@
 		oncachechange: () => void;
 	} = $props();
 
-	const chunks = untrack(() => createSpeechChunks(document));
+	const chunks = untrack(() => createSpeechChunks(document, provider.chunkOptions));
 	let audio: HTMLAudioElement;
 	let chunkIndex = $state(
 		untrack(() => Math.max(0, findChunkIndex(chunks, initialProgress.position)))

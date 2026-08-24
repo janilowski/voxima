@@ -1,0 +1,10 @@
+[default]
+description = "Default permissions for the plugin"
+permissions = [
+  "allow-model-status",
+  "allow-start-download",
+  "allow-cancel-download",
+  "allow-delete-model",
+  "allow-synthesize",
+  "allow-cancel-synthesis",
+]

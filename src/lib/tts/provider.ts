@@ -22,6 +22,8 @@ export type TtsResult = {
 export interface TtsProvider {
 	readonly id: string;
 	readonly name: string;
+	readonly chunkOptions?: SpeechChunkOptions;
 
 	synthesize(request: TtsRequest, signal?: AbortSignal): Promise<TtsResult>;
 }
+import type { SpeechChunkOptions } from '$lib/speech/chunks';

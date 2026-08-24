@@ -24,3 +24,9 @@ vite.config.ts.timestamp-*
 
 # Tauri / Rust
 /src-tauri/target
+src-tauri/gen/android/app/tauri.properties
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/build/
+src-tauri/plugins/android/.tauri/
+src-tauri/plugins/android/build/

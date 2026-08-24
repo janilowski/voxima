@@ -11,19 +11,33 @@
 	import { importPlainText } from '$lib/import/plain-text';
 	import { IndexedDbStorage } from '$lib/storage/indexed-db';
 	import type { AudioCacheStats, LibraryItem } from '$lib/storage/library';
+	import {
+		cancelKokoroModelDownload,
+		deleteKokoroModel,
+		getKokoroModelStatus,
+		isKokoroNativeAvailable,
+		KokoroLiteRtProvider,
+		startKokoroModelDownload,
+		type KokoroModelStatus,
+		type KokoroSynthesisReport
+	} from '$lib/tts/kokoro-litert';
 	import { MockTtsProvider } from '$lib/tts/mock-provider';
-	import type { TtsProfile } from '$lib/tts/provider';
+	import type { TtsProfile, TtsProvider } from '$lib/tts/provider';
 
 	type AppView = 'library' | 'reader' | 'settings';
 	type PasteDetails = { title: string; author: string; content: string };
 
 	const storage = new IndexedDbStorage();
-	const provider = new MockTtsProvider();
+	const nativeKokoro = isKokoroNativeAvailable();
+	let lastSynthesis = $state<KokoroSynthesisReport>();
+	const provider: TtsProvider = nativeKokoro
+		? new KokoroLiteRtProvider((report) => (lastSynthesis = report))
+		: new MockTtsProvider();
 	const profile: TtsProfile = {
-		modelId: 'mock-v1',
-		voiceId: 'demo-tone',
+		modelId: nativeKokoro ? 'kokoro-82m-litert-325fa6eb' : 'mock-v1',
+		voiceId: nativeKokoro ? 'af_heart' : 'demo-tone',
 		outputFormat: 'audio/wav',
-		settings: { style: 'calm' }
+		language: nativeKokoro ? 'en-US' : undefined
 	};
 
 	let view = $state<AppView>('library');
@@ -35,10 +49,14 @@
 	let pasteOpen = $state(false);
 	let notice = $state('');
 	let error = $state('');
+	let modelStatus = $state<KokoroModelStatus>();
+	let modelActionPending = $state(false);
+	let modelPoll: ReturnType<typeof setInterval> | undefined;
 
 	onMount(() => {
 		void initialize();
 		return () => {
+			if (modelPoll) clearInterval(modelPoll);
 			void storage.close();
 		};
 	});
@@ -47,11 +65,64 @@
 		loading = true;
 		error = '';
 		try {
-			await Promise.all([refreshLibrary(), refreshCacheStats()]);
+			await Promise.all([refreshLibrary(), refreshCacheStats(), refreshModelStatus()]);
 		} catch (reason) {
 			error = reason instanceof Error ? reason.message : 'Local storage could not be opened.';
 		} finally {
 			loading = false;
+		}
+	}
+
+	async function refreshModelStatus() {
+		if (!nativeKokoro) return;
+		modelStatus = await getKokoroModelStatus();
+		if (modelStatus.phase !== 'downloading' && modelStatus.phase !== 'verifying' && modelPoll) {
+			clearInterval(modelPoll);
+			modelPoll = undefined;
+		}
+	}
+
+	function pollModelStatus() {
+		if (modelPoll) return;
+		modelPoll = setInterval(() => {
+			void refreshModelStatus().catch((reason: unknown) => {
+				error = reason instanceof Error ? reason.message : 'Model status could not be read.';
+			});
+		}, 750);
+	}
+
+	async function startModelDownload() {
+		modelActionPending = true;
+		error = '';
+		try {
+			modelStatus = await startKokoroModelDownload();
+			pollModelStatus();
+		} catch (reason) {
+			error =
+				reason instanceof Error ? reason.message : 'The Kokoro model download could not start.';
+		} finally {
+			modelActionPending = false;
+		}
+	}
+
+	async function cancelModelDownload() {
+		modelActionPending = true;
+		try {
+			modelStatus = await cancelKokoroModelDownload();
+			await refreshModelStatus();
+		} finally {
+			modelActionPending = false;
+		}
+	}
+
+	async function removeModel() {
+		if (!window.confirm('Delete the downloaded Kokoro model from this device?')) return;
+		modelActionPending = true;
+		try {
+			modelStatus = await deleteKokoroModel();
+			notice = 'The Kokoro model was removed.';
+		} finally {
+			modelActionPending = false;
 		}
 	}
 
@@ -225,6 +296,16 @@
 			{/if}
 
 			{#if view === 'library'}
+				{#if nativeKokoro && modelStatus && modelStatus.phase !== 'ready'}
+					<div class="model-notice" role="status">
+						<span>
+							{modelStatus.phase === 'downloading' || modelStatus.phase === 'verifying'
+								? 'Kokoro is being prepared on this device.'
+								: 'Download Kokoro before listening with the on-device voice.'}
+						</span>
+						<button type="button" onclick={() => (view = 'settings')}>Open settings</button>
+					</div>
+				{/if}
 				<LibraryView
 					{items}
 					{loading}
@@ -234,7 +315,17 @@
 					ondelete={deleteDocument}
 				/>
 			{:else}
-				<SettingsView stats={cacheStats} onclearcache={clearAllAudio} />
+				<SettingsView
+					stats={cacheStats}
+					{nativeKokoro}
+					{modelStatus}
+					modelBusy={modelActionPending}
+					{lastSynthesis}
+					ondownloadmodel={startModelDownload}
+					oncancelmodel={cancelModelDownload}
+					ondeletemodel={removeModel}
+					onclearcache={clearAllAudio}
+				/>
 			{/if}
 		</div>
 	</div>
@@ -284,6 +375,28 @@
 		background: transparent;
 		color: currentColor;
 		font-weight: 700;
+		cursor: pointer;
+	}
+
+	.model-notice {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-4);
+		width: min(calc(100% - var(--space-8)), var(--content-width));
+		margin: var(--space-4) auto 0;
+		padding: var(--space-3) var(--space-4);
+		border: 1px solid color-mix(in srgb, var(--color-highlight) 55%, var(--color-border));
+		border-radius: var(--radius-sm);
+		background: var(--color-highlight-soft);
+	}
+
+	.model-notice button {
+		border: 0;
+		background: transparent;
+		color: var(--color-accent-strong);
+		font-weight: 750;
+		white-space: nowrap;
 		cursor: pointer;
 	}
 

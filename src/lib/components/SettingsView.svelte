@@ -1,13 +1,35 @@
 <script lang="ts">
 	import type { AudioCacheStats } from '$lib/storage/library';
+	import type { KokoroModelStatus, KokoroSynthesisReport } from '$lib/tts/kokoro-litert';
 	import CheckCircle from '~icons/ph/check-circle';
+	import Cpu from '~icons/ph/cpu';
 	import Database from '~icons/ph/database';
+	import DownloadSimple from '~icons/ph/download-simple';
 	import ShieldCheck from '~icons/ph/shield-check';
-	import SpeakerHigh from '~icons/ph/speaker-high';
 	import Trash from '~icons/ph/trash';
+	import X from '~icons/ph/x';
 
-	let { stats, onclearcache }: { stats: AudioCacheStats; onclearcache: () => Promise<void> } =
-		$props();
+	let {
+		stats,
+		nativeKokoro,
+		modelStatus,
+		modelBusy,
+		lastSynthesis,
+		ondownloadmodel,
+		oncancelmodel,
+		ondeletemodel,
+		onclearcache
+	}: {
+		stats: AudioCacheStats;
+		nativeKokoro: boolean;
+		modelStatus?: KokoroModelStatus;
+		modelBusy: boolean;
+		lastSynthesis?: KokoroSynthesisReport;
+		ondownloadmodel: () => Promise<void>;
+		oncancelmodel: () => Promise<void>;
+		ondeletemodel: () => Promise<void>;
+		onclearcache: () => Promise<void>;
+	} = $props();
 
 	let clearing = $state(false);
 
@@ -16,6 +38,19 @@
 		unit: 'megabyte',
 		maximumFractionDigits: 1
 	});
+	const downloadPercent = $derived(
+		modelStatus && modelStatus.totalBytes > 0
+			? Math.min(100, (modelStatus.downloadedBytes / modelStatus.totalBytes) * 100)
+			: 0
+	);
+	const modelInProgress = $derived(
+		modelStatus?.phase === 'downloading' || modelStatus?.phase === 'verifying'
+	);
+	const realTimeFactor = $derived(
+		lastSynthesis
+			? lastSynthesis.totalMs / 1000 / Math.max(lastSynthesis.durationSeconds, 0.001)
+			: 0
+	);
 
 	async function clearCache() {
 		if (clearing || stats.entries === 0) return;
@@ -33,20 +68,109 @@
 
 	<div class="settings-grid">
 		<section>
-			<div class="section-icon"><SpeakerHigh class="icon" /></div>
+			<div class="section-icon"><Cpu class="icon" /></div>
 			<div class="section-copy">
-				<h2>Speech provider</h2>
-				<p>Provider-neutral audio is enabled with the built-in offline mock.</p>
+				<h2>On-device voice</h2>
+				<p>
+					{nativeKokoro
+						? 'Kokoro runs locally through LiteRT. Text and generated speech stay on this device.'
+						: 'The browser build uses test tones. Install the Android app to run Kokoro through LiteRT.'}
+				</p>
 				<div class="selected-provider">
 					<div>
-						<strong>Voxima demo tones</strong>
-						<span>Local WAV · no text leaves this device</span>
+						<strong>{nativeKokoro ? 'Kokoro 82M · af_heart' : 'Browser test audio'}</strong>
+						<span
+							>{nativeKokoro ? 'English · CPU · LiteRT' : 'Local WAV tones · no speech model'}</span
+						>
 					</div>
-					<CheckCircle class="icon" aria-label="Selected" />
+					{#if !nativeKokoro || modelStatus?.phase === 'ready'}
+						<CheckCircle class="icon" aria-label="Ready" />
+					{/if}
 				</div>
-				<p class="fine-print">
-					The mock makes caching, queues, resume, and speed testable. It is not a human voice.
-				</p>
+
+				{#if nativeKokoro}
+					<div class="model-install" aria-live="polite">
+						<div class="model-status-row">
+							<div>
+								<strong>
+									{modelStatus?.phase === 'ready'
+										? 'Model ready'
+										: modelStatus?.phase === 'verifying'
+											? 'Verifying download'
+											: modelStatus?.phase === 'downloading'
+												? 'Downloading model'
+												: modelStatus?.phase === 'error'
+													? 'Download needs attention'
+													: 'Model not installed'}
+								</strong>
+								<span>
+									{modelStatus
+										? `${sizeFormatter.format(modelStatus.downloadedBytes / 1_000_000)} of ${sizeFormatter.format(modelStatus.totalBytes / 1_000_000)}`
+										: 'Checking device storage…'}
+								</span>
+							</div>
+							{#if modelStatus?.phase === 'ready'}
+								<button
+									class="secondary-action"
+									type="button"
+									onclick={ondeletemodel}
+									disabled={modelBusy}
+								>
+									<Trash class="icon" /> Remove
+								</button>
+							{:else if modelInProgress}
+								<button
+									class="secondary-action"
+									type="button"
+									onclick={oncancelmodel}
+									disabled={modelBusy}
+								>
+									<X class="icon" /> Cancel
+								</button>
+							{:else}
+								<button
+									class="primary-action"
+									type="button"
+									onclick={ondownloadmodel}
+									disabled={modelBusy || !modelStatus}
+								>
+									<DownloadSimple class="icon" />
+									{modelStatus?.downloadedBytes ? 'Resume' : 'Download'}
+								</button>
+							{/if}
+						</div>
+						{#if modelInProgress}
+							<progress max="100" value={downloadPercent}>{Math.round(downloadPercent)}%</progress>
+						{/if}
+						{#if modelStatus?.error}
+							<p class="model-error">{modelStatus.error}</p>
+						{/if}
+					</div>
+					<p class="fine-print">
+						This experimental path downloads pinned model files after installation, verifies each
+						file, and currently supports English only. First synthesis may be slow while LiteRT
+						loads the graphs.
+					</p>
+					{#if lastSynthesis}
+						<div class="benchmark">
+							<strong>Last synthesis</strong>
+							<span>
+								{(lastSynthesis.totalMs / 1000).toFixed(1)} s compute ·
+								{lastSynthesis.durationSeconds.toFixed(1)} s audio · {realTimeFactor.toFixed(1)}×
+								real time
+							</span>
+							<small>
+								Predictor {lastSynthesis.predictorMs} ms · prosody {lastSynthesis.prosodyMs} ms · vocoder
+								{lastSynthesis.vocoderMs} ms · DSP
+								{lastSynthesis.sourceMs + lastSynthesis.inverseStftMs} ms
+							</small>
+						</div>
+					{/if}
+				{:else}
+					<p class="fine-print">
+						The browser fallback keeps importing, caching, queues, resume, and speed testable.
+					</p>
+				{/if}
 			</div>
 		</section>
 
@@ -158,7 +282,8 @@
 	}
 
 	.selected-provider,
-	.storage-row {
+	.storage-row,
+	.model-status-row {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -176,7 +301,8 @@
 	}
 
 	.selected-provider div,
-	.storage-row div {
+	.storage-row div,
+	.model-status-row div {
 		display: grid;
 	}
 
@@ -189,6 +315,27 @@
 		font-size: 0.82rem;
 	}
 
+	.model-install {
+		margin-top: var(--space-3);
+		padding: var(--space-4);
+		border-radius: var(--radius-sm);
+		background: var(--color-surface-muted);
+	}
+
+	.model-status-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-4);
+	}
+
+	.model-status-row span {
+		color: var(--color-ink-soft);
+		font-size: 0.82rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.model-status-row button,
 	.storage-row button {
 		display: inline-flex;
 		align-items: center;
@@ -201,6 +348,59 @@
 		font-weight: 700;
 		white-space: nowrap;
 		cursor: pointer;
+	}
+
+	.model-status-row .primary-action {
+		border-color: var(--color-accent);
+		background: var(--color-accent);
+		color: var(--color-surface);
+	}
+
+	.model-status-row .primary-action:hover:not(:disabled) {
+		background: var(--color-accent-strong);
+	}
+
+	.model-status-row button:disabled {
+		cursor: not-allowed;
+		opacity: 0.55;
+	}
+
+	progress {
+		display: block;
+		width: 100%;
+		height: var(--space-2);
+		margin-top: var(--space-3);
+		border: 0;
+		border-radius: var(--radius-pill);
+		accent-color: var(--color-accent);
+		overflow: hidden;
+	}
+
+	progress::-webkit-progress-bar {
+		background: var(--color-border);
+	}
+
+	progress::-webkit-progress-value {
+		background: var(--color-accent);
+	}
+
+	.model-error {
+		color: var(--color-danger);
+		font-size: 0.85rem;
+	}
+
+	.benchmark {
+		display: grid;
+		gap: var(--space-1);
+		margin-top: var(--space-4);
+		padding-top: var(--space-3);
+		border-top: 1px solid var(--color-border);
+	}
+
+	.benchmark span,
+	.benchmark small {
+		color: var(--color-ink-soft);
+		font-variant-numeric: tabular-nums;
 	}
 
 	.storage-row button:hover:not(:disabled) {
